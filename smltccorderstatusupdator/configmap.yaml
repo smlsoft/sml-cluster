@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sml-tcc-updater-config
+  namespace: smlerp
+  labels:
+    app.kubernetes.io/name: sml-tcc-updater
+data:
+  PORT: "8080"
+  # Replace with your real TCC API base URL before applying
+  TCC_BASE_URL: "https://tcc-api.example.com"

@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sml-tcc-updater
+  namespace: smlerp
+  labels:
+    app.kubernetes.io/name: sml-tcc-updater
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - sml-tcc-updater.example.com
+      secretName: sml-tcc-updater-tls
+  rules:
+    - host: sml-tcc-updater.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sml-tcc-updater
+                port:
+                  name: http

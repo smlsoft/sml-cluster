@@ -1,0 +1,45 @@
+# Applies migrations/*.up.sql (embedded in the image) to the SML Database.
+# Kept out of smlhook/ on purpose so `kubectl apply -f smlhook/`
+# never runs it. Run on demand, with the same image tag as the Deployment:
+#
+#   kubectl create -f smlhook/jobs/migrate.yaml
+#   kubectl -n smlerp logs -f job/smlhook-migrate
+#
+# Every migration is idempotent, so re-running is safe. Skip Reasons are
+# decided once at worker start, so after migrating restart the worker:
+#
+#   kubectl -n smlerp rollout restart deployment/smlhook-worker
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: smlhook-migrate
+  namespace: smlerp
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/smlsoft/smlhook:sha-CHANGEME
+          args: ["migrate"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: smlhook-env
+                  key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

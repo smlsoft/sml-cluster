@@ -1,0 +1,17 @@
+# Cluster-internal only: /status has no authentication. Open it with
+#   kubectl -n smlerp port-forward svc/smlhook-status 8080:8080
+# then browse http://127.0.0.1:8080/status
+apiVersion: v1
+kind: Service
+metadata:
+  name: smlhook-status
+  namespace: smlerp
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: smlhook
+    app.kubernetes.io/component: worker
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

@@ -2,7 +2,7 @@
 
 คู่มือนี้เริ่มจาก deploy YAML ลง Kubernetes ที่เตรียมไว้แล้ว โดยรันคำสั่งจาก root ของ repository และใช้ namespace `smlerp` ตาม manifest ปัจจุบัน
 
-ลำดับการทำงาน: **ตรวจ requirements → Namespace → PVC → ไฟล์ config → Secrets → ERP และ Service → Stock Process → ทดสอบด้วย port-forward** ส่วน pgAdmin, LoadBalancer และ Ingress เป็นทางเลือกท้ายเอกสาร
+ลำดับการทำงาน: **ตรวจ requirements → Namespace → PVC → ไฟล์ config → Secrets → ERP และ Service → Stock Process → Java REST Service → SMLHook → SML to TCC Order Status Updater → ทดสอบด้วย port-forward** ส่วน pgAdmin, LoadBalancer และ Ingress เป็นทางเลือกท้ายเอกสาร
 
 ## Requirements ก่อนเริ่ม
 
@@ -14,8 +14,8 @@
 | NFS Storage | มี NFS server, provisioner และ StorageClass ชื่อ `nfs-client` ที่ใช้งานได้ รองรับ `ReadWriteMany` และพื้นที่อย่างน้อย `1Gi` สำหรับ PVC config; node ต้อง mount NFS ได้ |
 | PostgreSQL | มีฐานข้อมูลของระบบ พร้อม schema/ข้อมูลตั้งต้นและบัญชีที่แอปต้องใช้; Pod ต้องเข้าถึง host/port ของฐานข้อมูลได้ |
 | ระบบคิว | มี broker ที่รองรับ STOMP พร้อม endpoint, port, username, password และ queue/topic ที่ ERP และ Stock Process ใช้ร่วมกันได้; Secret ปัจจุบันระบุ port `61613` ให้ตรวจค่าจริงกับผู้ดูแล |
-| ไฟล์ config ของแอป | ได้รับชุดไฟล์ที่ตรงกับ image จากผู้ดูแลแอป รวมค่าการเชื่อมต่อฐานข้อมูล และพร้อมนำไปวางใน PVC ซึ่งทั้งสองบริการ mount ที่ `/etc/config` |
-| Container images | Node ดึง `ghcr.io/smlsoft/smljavawebservice:3.9.13` และ `ghcr.io/smlsoft/smljavawebservice:3.9.14-jdk11` ได้; หาก registry ต้องยืนยันตัวตน ให้เตรียม image pull Secret และเพิ่ม `imagePullSecrets` ใน Deployment ก่อน deploy |
+| ไฟล์ config ของแอป | ได้รับชุดไฟล์ที่ตรงกับ image จากผู้ดูแลแอป รวมค่าการเชื่อมต่อฐานข้อมูล และพร้อมนำไปวางใน PVC ซึ่งทุกบริการ mount ที่ `/etc/config` |
+| Container images | Node ดึง `ghcr.io/smlsoft/smljavawebservice:3.9.13`, `ghcr.io/smlsoft/smljavawebservice:3.9.14-jdk11`, `ghcr.io/smlsoft/smljavarestservice3:sha-540c2e8-rootless`, `ghcr.io/smlsoft/smlhook:sha-<short>` และ `ghcr.io/suteetoe/smltccorderstatusupdator:sha-<short>` ได้; สำหรับ `smlhook` ต้องเตรียม `imagePullSecrets` ชื่อ `ghcr-pull` ใน namespace `smlerp` (และเพิ่มให้บริการอื่นหาก registry ต้องยืนยันตัวตน) |
 | เครือข่าย | Pod resolve DNS และเชื่อมต่อฐานข้อมูล/คิวได้ รวมถึง node เชื่อมต่อ NFS และ registry ได้; ใช้ endpoint ที่เข้าถึงได้จาก cluster เพราะ `localhost` ภายใน Pod หมายถึง Pod นั้นเอง |
 
 Repository ไม่มีชุดไฟล์ config ของแอปหรือขั้นตอนสร้าง schema/restore ฐานข้อมูล จึงต้องเตรียมสองส่วนนี้จากผู้ดูแลก่อนเริ่ม เอกสารนี้ไม่กำหนดชื่อไฟล์หรือรูปแบบ config ขึ้นเอง
@@ -161,7 +161,58 @@ Deployment นี้ใช้ image `3.9.14-jdk11` และ PVC เดียว
 kubectl logs -n smlerp deployment/smlerp-stock-process-service --tail=100
 ```
 
-## 7. ทดสอบผ่าน port-forward
+## 7. Deploy Java REST Service
+
+```bash
+kubectl apply -f smljavarestservice/service.yaml
+kubectl apply -f smljavarestservice/deployment.yaml
+kubectl rollout status deployment/smljavarestservice -n smlerp --timeout=300s
+kubectl get pods,svc -n smlerp
+```
+
+Deployment นี้ใช้ image `ghcr.io/smlsoft/smljavarestservice3:sha-540c2e8-rootless` และ mount PVC `smlerp-config-pvc` ร่วมกับ ERP ที่ `/etc/config` โดยกำหนดทั้ง `CATALINA_TMPDIR`, `JAVA_OPTS=-Djava.io.tmpdir=/etc/config` และ `SERVICE_CONFIG_DIR` ชี้ไปที่ `/etc/config` จึงไม่ต้องสร้าง Secret แยก
+
+## 8. Deploy SMLHook
+
+1. เตรียม `imagePullSecrets` ชื่อ `ghcr-pull` ใน namespace `smlerp` และสร้าง Secret `smlhook-env` จากแม่แบบ `smlhook/secret.example.yaml` (คัดลอกเป็น `smlhook/secret.yaml` ซึ่งถูก gitignore ไว้ หรือสร้างด้วย `kubectl -n smlerp create secret generic smlhook-env --from-env-file=...`) แล้วปรับ `smlhook/configmap.yaml` และ tag image ใน `smlhook/deployment.yaml` (เปลี่ยน `sha-CHANGEME` เป็น `sha-<short>` ที่ publish แล้ว):
+
+```bash
+kubectl apply -f smlhook/secret.yaml
+kubectl apply -f smlhook/configmap.yaml
+```
+
+2. หากต้องรัน database migration ให้ปรับ tag image ใน `smlhook/jobs/migrate.yaml` ให้ตรงกับ Deployment แล้วรัน Job แบบ on-demand (ไฟล์ถูกแยกไว้ใน `smlhook/jobs/` เพื่อไม่ให้ถูก apply อัตโนมัติ):
+
+```bash
+kubectl create -f smlhook/jobs/migrate.yaml
+kubectl -n smlerp logs -f job/smlhook-migrate
+```
+
+3. Deploy Service และ Worker Deployment (คง `replicas: 1` และ `strategy.type: Recreate` เสมอ เพื่อไม่ให้มี worker สองตัวทำงานกับ outbox ของฐานข้อมูลเดียวกันพร้อมกัน):
+
+```bash
+kubectl apply -f smlhook/service.yaml
+kubectl apply -f smlhook/deployment.yaml
+kubectl rollout status deployment/smlhook-worker -n smlerp --timeout=300s
+kubectl get pods,svc -n smlerp
+```
+
+## 9. Deploy SML to TCC Order Status Updater
+
+1. สร้าง Secret `sml-tcc-updater-secret` จากแม่แบบ `smltccorderstatusupdator/secret.example.yaml` (คัดลอกเป็น `smltccorderstatusupdator/secret.yaml` ซึ่งถูก gitignore ไว้), ตั้งค่า `TCC_BASE_URL` ใน `smltccorderstatusupdator/configmap.yaml` และเปลี่ยน tag image `sha-REPLACE_ME` ใน `smltccorderstatusupdator/deployment.yaml` เป็น `sha-<short>` ที่ build แล้ว:
+
+```bash
+kubectl apply -f smltccorderstatusupdator/secret.yaml
+kubectl apply -f smltccorderstatusupdator/configmap.yaml
+kubectl apply -f smltccorderstatusupdator/service.yaml
+kubectl apply -f smltccorderstatusupdator/deployment.yaml
+kubectl rollout status deployment/sml-tcc-updater -n smlerp --timeout=300s
+kubectl get pods,svc -n smlerp
+```
+
+คง `replicas: 1` และ `strategy.type: Recreate` ตาม `smltccorderstatusupdator/deployment.yaml` จนกว่า outbox repository จะรองรับ row locking
+
+## 10. ทดสอบผ่าน port-forward
 
 เปิด terminal แรกและปล่อยคำสั่งนี้ทำงานไว้:
 
@@ -185,11 +236,43 @@ kubectl port-forward -n smlerp deployment/smlerp-stock-process-service 8081:8080
 curl --fail --show-error http://127.0.0.1:8081/SMLJavaWebService/health
 ```
 
+สำหรับ Java REST Service ให้เปิด port-forward ไปยัง Service ในอีก terminal:
+
+```bash
+kubectl port-forward -n smlerp service/smljavarestservice 8082:8080
+```
+
+```bash
+curl --fail --show-error http://127.0.0.1:8082/SMLJavaRESTService
+```
+
+สำหรับ SMLHook (`svc/smlhook-status` เป็น ClusterIP ภายใน cluster เท่านั้น เพราะ `/status` ไม่มีการยืนยันตัวตน):
+
+```bash
+kubectl port-forward -n smlerp service/smlhook-status 8083:8080
+```
+
+```bash
+curl --fail --show-error http://127.0.0.1:8083/healthz
+curl --fail --show-error http://127.0.0.1:8083/readyz
+curl --fail --show-error http://127.0.0.1:8083/status
+```
+
+สำหรับ SML to TCC Order Status Updater:
+
+```bash
+kubectl port-forward -n smlerp service/sml-tcc-updater 8084:80
+```
+
+```bash
+curl --fail --show-error http://127.0.0.1:8084/health
+```
+
 port-forward ใช้ระหว่างที่คำสั่งทำงานเท่านั้น หยุดด้วย `Ctrl+C` หาก port `8080` บนเครื่องถูกใช้แล้ว ให้เปลี่ยนฝั่ง local เช่น `18080:8080` และเรียก URL ที่ port `18080`
 
 Health สำเร็จยืนยันว่าแอปตอบ endpoint ได้ แต่ยังต้องทดสอบงานจริงที่เข้าถึงฐานข้อมูล ส่งข้อความจาก ERP และให้ Stock Process consume สำเร็จ จึงจะยืนยันการทำงานครบระบบได้
 
-## 8. ทางเลือก: Deploy pgAdmin
+## 11. ทางเลือก: Deploy pgAdmin
 
 pgAdmin เป็นเครื่องมือจัดการฐานข้อมูล ไม่ใช่ dependency สำหรับเริ่ม ERP ก่อน deploy ให้ปรับ `PGADMIN_DEFAULT_EMAIL` และ `PGADMIN_DEFAULT_PASSWORD` ใน `pgadmin/pgadmin-deployment.yaml` ให้เหมาะกับ environment
 
@@ -204,7 +287,7 @@ kubectl port-forward -n smlerp service/pgadmin 5050:80
 
 Manifest ปัจจุบันไม่มี volume สำหรับข้อมูล pgAdmin ดังนั้นการลงทะเบียน server/การตั้งค่าใน pgAdmin อาจหายเมื่อ Pod ถูกสร้างใหม่
 
-## 9. ทางเลือก: เปิดบริการผ่าน LoadBalancer หรือ Ingress
+## 12. ทางเลือก: เปิดบริการผ่าน LoadBalancer หรือ Ingress
 
 ### LoadBalancer
 
@@ -232,6 +315,20 @@ kubectl get ingress -n smlerp
 ```
 
 ทดสอบผ่าน address ของ controller ที่ path `/SMLJavaWebService/health` ส่วน `pgadmin/pgadmin-ingress.yaml` เป็นตัวเลือกแยกที่ใช้ rewrite และ configuration snippet เฉพาะ controller ต้องตรวจนโยบาย controller และความสอดคล้องของ path `/pgadmin` กับ `SCRIPT_NAME=/pgadmin4` ก่อนใช้งาน; คู่มือหลักใช้ port-forward สำหรับ pgAdmin
+
+สำหรับ Java REST Service สามารถ apply `smljavarestservice/ingress.yaml` ได้โดยตรง (กำหนด `host: demo.smlaccount.com`, path `/SMLJavaRESTService` และ backend port `8080`):
+
+```bash
+kubectl apply -f smljavarestservice/ingress.yaml
+kubectl get ingress -n smlerp
+```
+
+สำหรับ SML to TCC Order Status Updater ให้แก้ไข `host` และ TLS/cluster-issuer ใน `smltccorderstatusupdator/ingress.yaml` (ค่าเริ่มต้นเป็น `sml-tcc-updater.example.com`) ให้ตรงกับ environment ก่อน apply:
+
+```bash
+kubectl apply -f smltccorderstatusupdator/ingress.yaml
+kubectl get ingress -n smlerp
+```
 
 ## ตรวจปัญหาเมื่อ deploy ไม่สำเร็จ
 

@@ -1,0 +1,22 @@
+# Non-secret worker settings. Secrets (DATABASE_URL, *_HOOK_URL) live in the
+# smlhook-env Secret; see smlhook/secret.example.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: smlhook-config
+  namespace: smlerp
+data:
+  POLL_INTERVAL: "30s"
+  BATCH_SIZE: "50"
+  HTTP_TIMEOUT: "10s"
+
+  # Set a module to "false" to skip its dispatch pipeline (its URL is then
+  # optional in the Secret). Unset counts as disabled.
+  INVENTORY_HOOK_ENABLED: "true"
+  CUSTOMER_HOOK_ENABLED: "true"
+  SALES_INVOICE_HOOK_ENABLED: "true"
+  SALES_QUOTATION_HOOK_ENABLED: "true"
+  SALES_ORDER_HOOK_ENABLED: "true"
+  AR_RECEIPT_HOOK_ENABLED: "true"
+  SALES_CREDIT_NOTE_HOOK_ENABLED: "true"
+  SALES_INVOICE_CANCELLATION_HOOK_ENABLED: "true"

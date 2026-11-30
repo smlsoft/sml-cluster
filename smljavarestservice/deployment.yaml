@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: smljavarestservice
+  labels:
+    app: smljavarestservice
+  namespace: smlerp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: smljavarestservice
+  template:
+    metadata:
+      labels:
+        app: smljavarestservice
+    spec:
+      containers:
+        - name: smljavarestservice
+          image: ghcr.io/smlsoft/smljavarestservice3:sha-540c2e8-rootless
+          # resources:
+          #   requests:
+          #     memory: "4096Mi"
+          #     cpu: "4000m"
+          #   limits:
+          #     memory: "8192Mi"
+          #     cpu: "5000m"
+          volumeMounts:
+            - name: config-volume
+              mountPath: /etc/config
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          env:
+            - name: CATALINA_TMPDIR
+              value: "/etc/config"
+            - name: JAVA_OPTS
+              value: "-Djava.io.tmpdir=/etc/config"
+            - name: SERVICE_CONFIG_DIR
+              value: "/etc/config"
+          livenessProbe:
+            httpGet:
+              path: /SMLJavaRESTService
+              port: 8080
+              scheme: HTTP
+            initialDelaySeconds: 90
+          readinessProbe:
+            httpGet:
+              path: /SMLJavaRESTService
+              port: 8080
+              scheme: HTTP
+            initialDelaySeconds: 30
+      volumes:
+        - name: config-volume
+          persistentVolumeClaim:
+            claimName: smlerp-config-pvc

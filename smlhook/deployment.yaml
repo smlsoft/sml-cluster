@@ -1,0 +1,84 @@
+# One worker per SML Database, never more: see
+# docs/adr/0003-single-worker-per-database.md before touching replicas or
+# strategy. Recreate stops the old pod before starting the new one, so a
+# rollout never runs two workers against the same outbox.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: smlhook-worker
+  namespace: smlerp
+  labels:
+    app.kubernetes.io/name: smlhook
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: smlhook
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: smlhook
+        app.kubernetes.io/component: worker
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
+      # Longer than HTTP_TIMEOUT so an in-flight webhook can finish.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          # Pin to a published sha-<short> tag (Docker Publish workflow);
+          # never :latest. Change with an edit+commit or `kubectl set image`.
+          image: ghcr.io/smlsoft/smlhook:sha-CHANGEME
+          envFrom:
+            - secretRef:
+                name: smlhook-env
+            - configMapRef:
+                name: smlhook-config
+          env:
+            # Serves /status, /healthz and /readyz. Must listen on all
+            # interfaces in the pod for the probes and the Service; set here
+            # (env wins over envFrom) so neither source can override it.
+            - name: STATUS_ADDR
+              value: "0.0.0.0:8080"
+          ports:
+            - name: http
+              containerPort: 8080
+          # Liveness only proves the process answers HTTP: restarting cannot
+          # fix a down database or a missing trigger.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Ready = SML Database reachable and every Enabled Module Running.
+          # 0/1 means look at /status for the Skip Reason.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
